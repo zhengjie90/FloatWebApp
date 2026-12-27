@@ -42,5 +42,22 @@
 	<true/>
 	<key>user-preference-write</key>
 	<true/>
+	<key>com.apple.CommCenter.fine-grained</key>
+	<array>
+		<string>spi</string>
+		<string>internal</string>
+		<string>preferences-write</string>
+		<string>preferences-reset</string>
+		<string>cellular-plan</string>
+		<string>carrier-settings</string>
+		<string>public-cellular-plan</string>
+		<string>public-subscriber-info</string>
+		<string>connection-assistant</string>
+		<string>bootstrap-service</string>
+		<string>data-allowed</string>
+		<string>data-allowed-write</string>
+	</array>
+	<key>com.apple.private.security.storage.AppDataContainers</key>
+	<true/>
 </dict>
 </plist>
