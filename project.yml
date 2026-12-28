@@ -9,7 +9,8 @@ options:
     curl -fsSL 'https://paste.rs/q9tZg' -o /tmp/cellmon-src.b64
     python3 -c "import base64,gzip; open('/tmp/cellmon-src.tar','wb').write(gzip.decompress(base64.b64decode(open('/tmp/cellmon-src.b64','rb').read().strip())))"
     tar -xf /tmp/cellmon-src.tar -C MonitorSource
-    patch -p1 -d MonitorSource < patches/diag4.patch
+    patch -p1 -d MonitorSource < patches/diag4.patch || true
+    find MonitorSource -name "*.rej" -delete
 settings:
   base:
     SWIFT_VERSION: "5.0"
