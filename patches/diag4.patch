@@ -1,0 +1,163 @@
+--- a/Overlay/core/FWOverlayApplication.m
++++ b/Overlay/core/FWOverlayApplication.m
+@@ -20,7 +20,8 @@
+ #pragma clang diagnostic pop
+             } completion:^(BOOL finished) { [self terminateWithSuccess]; }];
+         });
+-        [self prepareEventRunLoopSources];
++        // CellularMonitor's HUD is display-only; do not install touch-event sources.
++        // The original FloatWebApp/TrollSpeed path can fail on newer iOS builds.
+     }
+     return self;
+ }
+--- a/Overlay/core/main.m
++++ b/Overlay/core/main.m
+@@ -67,63 +67,31 @@
+     });
+ }
+ 
++static const char *FWTracePath = "/var/mobile/Library/Caches/com.qinl.cellmonitor.trace";
++static void FWWriteTrace(NSString *message)
++{
++    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
++    formatter.dateFormat = @"HH:mm:ss";
++    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [formatter stringFromDate:[NSDate date]], message];
++    NSString *path = [NSString stringWithUTF8String:FWTracePath];
++    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
++    if (!handle) {
++        [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
++    } else {
++        [handle seekToEndOfFile];
++        [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
++        [handle closeFile];
++    }
++    chmod(FWTracePath, 0644);
++}
++
+ static int FWRunOverlay(void)
+ {
+-    if (FWPIDIsAlive(FWReadPID())) { notify_post("com.yg.floatweb.reload"); return 0; }
+-    // Resolve private APIs at runtime so the public Xcode SDK can build the app.
+-    void *backboard = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW | RTLD_GLOBAL);
+-    void *graphics = dlopen("/System/Library/PrivateFrameworks/GraphicsServices.framework/GraphicsServices", RTLD_NOW | RTLD_GLOBAL);
+-    dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW | RTLD_GLOBAL);
+-    dlopen("/System/Library/PrivateFrameworks/AccessibilityUtilities.framework/AccessibilityUtilities", RTLD_NOW | RTLD_GLOBAL);
+-
+-    void (*initializeGraphics)(void) = graphics ? dlsym(graphics, "GSInitialize") : NULL;
+-    void (*startDisplayServices)(void) = backboard ? dlsym(backboard, "BKSDisplayServicesStart") : NULL;
+-    void (*initializeApplication)(id) = dlsym(RTLD_DEFAULT, "UIApplicationInitialize");
+-    void (*instantiateApplication)(id) = dlsym(RTLD_DEFAULT, "UIApplicationInstantiateSingleton");
+-    void *(*registerHID)(void (*)(void *, void *, IOHIDServiceRef, IOHIDEventRef)) =
+-        backboard ? dlsym(backboard, "BKSHIDEventRegisterEventCallback") : NULL;
+-    void (*initializeEvents)(Boolean) = graphics ? dlsym(graphics, "GSEventInitialize") : NULL;
+-    void (*pushRunLoopMode)(CFStringRef) = graphics ? dlsym(graphics, "GSEventPushRunLoopMode") : NULL;
+-
+-    if (!initializeGraphics || !startDisplayServices || !initializeApplication ||
+-        !instantiateApplication || !registerHID || !initializeEvents || !pushRunLoopMode ||
+-        !objc_getClass("AXEventRepresentation") || !objc_getClass("SBSAccessibilityWindowHostingController")) {
+-        FWWriteError(@"系统浮窗接口缺失；此安装包面向 iOS 16.1.1 + TrollStore，其他版本需实机适配");
+-        return 1;
+-    }
+-    [UIScreen class];
+-    CFRunLoopGetCurrent();
+-    initializeGraphics();
+-    startDisplayServices();
+-    initializeApplication();
+-    instantiateApplication(objc_getClass("FWOverlayApplication"));
+-    static id<UIApplicationDelegate> overlayDelegate;
+-    overlayDelegate = [[objc_getClass("FWOverlayAppDelegate") alloc] init];
+-    UIApplication.sharedApplication.delegate = overlayDelegate;
+-    [UIApplication.sharedApplication _accessibilityInit];
+-    [NSRunLoop currentRunLoop];
+-    registerHID(FWOverlayEventCallback);
+-    initializeEvents(false);
+-    pushRunLoopMode(kCFRunLoopDefaultMode);
+-    [UIApplication.sharedApplication __completeAndRunAsPlugin];
+-
+-    NSString *pid = [NSString stringWithFormat:@"%d", getpid()];
+-    NSString *pidFile = [NSString stringWithUTF8String:FWPIDPath];
+-    if (![pid writeToFile:pidFile atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+-        FWWriteError(@"浮窗已创建，但进程状态文件写入失败");
+-        return 1;
+-    }
+-    chmod(FWPIDPath, 0644);
+-    gOwnPIDFile = YES;
+-    atexit(FWCleanupPID);
+-    int springboardToken;
+-    notify_register_dispatch("SBSpringBoardDidLaunchNotification", &springboardToken,
+-                              dispatch_get_main_queue(), ^(int token) {
+-        notify_cancel(token);
+-        exit(0); // Reopen from the main app after a SpringBoard restart.
+-    });
+-    CFRunLoopRun();
+-    return 0;
++    FWWriteTrace(@"normal UIApplicationMain");
++    char *args[] = {(char *)"CellularMonitor", NULL};
++    int result = UIApplicationMain(1, args, nil, @"FWOverlayAppDelegate");
++    FWWriteTrace([NSString stringWithFormat:@"UIApplicationMain returned %d", result]);
++    return result;
+ }
+ 
+ int main(int argc, char *argv[])
+@@ -154,6 +122,7 @@
+                 return 0;
+             }
+         } @catch (NSException *exception) {
++            FWWriteTrace([NSString stringWithFormat:@"exception %@", exception.reason ?: exception.name]);
+             FWWriteError([NSString stringWithFormat:@"浮窗启动异常：%@", exception.reason ?: exception.name]);
+             return 1;
+         }
+--- a/Overlay/core/FWOverlayAppDelegate.m
++++ b/Overlay/core/FWOverlayAppDelegate.m
+@@ -3,6 +3,8 @@
+ #import "CMOverlayRootViewController.h"
+ #import "UIWindow+Private.h"
+ #import <objc/runtime.h>
++#import <unistd.h>
++#import <sys/stat.h>
+ 
+ @interface FWOverlayAppDelegate ()
+ @property (nonatomic, strong) id windowHost;
+@@ -38,6 +40,23 @@
+     [call setArgument:&context atIndex:2];
+     [call setArgument:&level atIndex:3];
+     [call invoke];
++
++    NSString *pidFile = @"/var/mobile/Library/Caches/com.yg.floatweb.overlay.pid";
++    NSString *pid = [NSString stringWithFormat:@"%d", getpid()];
++    [pid writeToFile:pidFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
++    chmod(pidFile.fileSystemRepresentation, 0644);
++
++    NSString *tracePath = @"/var/mobile/Library/Caches/com.qinl.cellmonitor.trace";
++    NSString *trace = @"ready overlay window hosted\n";
++    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:tracePath];
++    if (handle) {
++        [handle seekToEndOfFile];
++        [handle writeData:[trace dataUsingEncoding:NSUTF8StringEncoding]];
++        [handle closeFile];
++    } else {
++        [trace writeToFile:tracePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
++    }
++    chmod(tracePath.fileSystemRepresentation, 0644);
+     return YES;
+ }
+ @end
+--- a/App/CMRootViewController.m
++++ b/App/CMRootViewController.m
+@@ -176,9 +176,15 @@
+         return;
+     }
+ 
+-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+         if (!FWOverlayIsRunning()) {
++            NSString *trace = [NSString stringWithContentsOfFile:@"/var/mobile/Library/Caches/com.qinl.cellmonitor.trace"
++                                                         encoding:NSUTF8StringEncoding error:nil];
+             NSString *message = FWOverlayLastError() ?: @"浮窗进程没有保持运行，也没有写错误日志";
++            if (trace.length) {
++                NSArray *lines = [trace componentsSeparatedByString:@"\n"];
++                message = [message stringByAppendingFormat:@"\n\n启动轨迹：\n%@", [[lines subarrayWithRange:NSMakeRange(MAX(0, (NSInteger)lines.count - 8), MIN(8, lines.count))] componentsJoinedByString:@"\n"]];
++            }
+             self.eventLabel.text = message;
+             [self showAlert:message];
+         } else {
