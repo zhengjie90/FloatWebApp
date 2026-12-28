@@ -1,0 +1,17 @@
+--- a/Overlay/core/main.m
++++ b/Overlay/core/main.m
+@@ -123,11 +123,11 @@
+     overlayDelegate = [[objc_getClass("FWOverlayAppDelegate") alloc] init];
+     UIApplication.sharedApplication.delegate = overlayDelegate;
+     FWWriteTrace(@"delegate assigned");
++    FWWriteTrace(@"before accessibilityInit");
+     [UIApplication.sharedApplication _accessibilityInit];
++    FWWriteTrace(@"after accessibilityInit");
+     [NSRunLoop currentRunLoop];
+-    registerHID(FWOverlayEventCallback);
+-    initializeEvents(false);
+-    pushRunLoopMode(kCFRunLoopDefaultMode);
++    FWWriteTrace(@"before completeAndRunAsPlugin");
+     [UIApplication.sharedApplication __completeAndRunAsPlugin];
+     FWWriteTrace(@"plugin did finish launching");
+ 
